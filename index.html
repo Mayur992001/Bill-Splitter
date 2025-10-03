@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Bill Splitter</title>
+  <style>
+    :root{font-family:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial;}
+    body{padding:20px;max-width:980px;margin:0 auto;background:#f7fafc;color:#0f172a}
+    h1{font-size:1.6rem;margin-bottom:0.25rem}
+    .grid{display:grid;gap:12px}
+    .row{display:flex;gap:8px;align-items:center}
+    input,select,button,textarea{padding:8px;border-radius:8px;border:1px solid #cbd5e1;font-size:0.95rem}
+    button{background:#2563eb;color:white;border:none;cursor:pointer}
+    button.ghost{background:transparent;color:#334155;border:1px solid #cbd5e1}
+    .panel{background:white;padding:12px;border-radius:12px;box-shadow:0 6px 18px rgba(2,6,23,0.06)}
+    table{width:100%;border-collapse:collapse;margin-top:8px}
+    th,td{padding:8px;border-bottom:1px solid #eef2f7;text-align:left}
+    .small{font-size:0.85rem;color:#475569}
+    .balance-positive{color:#065f46;font-weight:600}
+    .balance-negative{color:#b91c1c;font-weight:600}
+    .transfers{margin-top:10px}
+    .flex-between{display:flex;justify-content:space-between;align-items:center}
+    .muted{color:#64748b}
+  </style>
+</head>
+<body>
+  <h1>Bill Splitter </h1>
+  <p class="small"></p>
+
+  <div class="grid" style="grid-template-columns:1fr 360px;gap:18px;margin-top:12px">
+    <div class="panel">
+      <h3>People</h3>
+      <div class="row" style="margin-bottom:8px">
+        <input id="personName" placeholder="Person name (e.g. Alice)" />
+        <button id="addPerson">Add</button>
+      </div>
+      <ul id="peopleList" class="small"></ul>
+
+      <hr />
+
+      <h3>Add Expense</h3>
+      <div class="grid">
+        <input id="desc" placeholder="Description (e.g. Dinner)" />
+        <div class="row">
+          <input id="amount" placeholder="Amount (e.g. 1200)" type="number" step="0.01" />
+          <select id="payer"></select>
+        </div>
+        <label class="row small">Split method:
+          <select id="splitMethod" style="margin-left:8px">
+            <option value="equal">Equal</option>
+            <option value="custom">Custom (per-person amount)</option>
+          </select>
+        </label>
+        <div id="customSplitArea" style="display:none"></div>
+
+        <div class="row">
+          <button id="addExpense">Add Expense</button>
+          <button id="clearExpenses" class="ghost">Clear All</button>
+        </div>
+      </div>
+
+      <h3 style="margin-top:12px">Expenses</h3>
+      <div id="expensesArea" style="max-height:240px;overflow:auto"></div>
+    </div>
+
+    <div class="panel">
+      <div class="flex-between">
+        <h3>Summary</h3>
+        <div class="small muted">Live results</div>
+      </div>
+
+      <div id="summaryArea">
+        <p class="small">No data yet. Add people and expenses.</p>
+      </div>
+
+      <div style="margin-top:12px">
+        <button id="calculate">Calculate Settlements</button>
+        <button id="exportCSV" class="ghost">Export CSV</button>
+      </div>
+
+      <div id="transfers" class="transfers"></div>
+    </div>
+  </div>
+
+<script>
+const people = [];
+const expenses = [];
+
+function $(id){ return document.getElementById(id); }
+
+function renderPeople(){
+  const list = $('peopleList'); list.innerHTML='';
+  const payer = $('payer'); payer.innerHTML='';
+  people.forEach((p,i)=>{
+    const li = document.createElement('li');
+    li.textContent = p;
+    li.style.marginBottom='6px';
+    const del = document.createElement('button'); del.textContent='Remove'; del.className='ghost'; del.style.marginLeft='8px';
+    del.onclick = ()=>{ people.splice(i,1); expenses.forEach(e=>{ if(e.shares) e.shares.splice(i,1); }); renderAll(); };
+    li.appendChild(del); list.appendChild(li);
+    const opt = document.createElement('option'); opt.value=i; opt.textContent=p; payer.appendChild(opt);
+  });
+  renderCustomSplitArea();
+}
+
+function renderCustomSplitArea(){
+  const area = $('customSplitArea'); area.innerHTML='';
+  if($('splitMethod').value !== 'custom'){ area.style.display='none'; return; }
+  area.style.display='block';
+  if(people.length===0){ area.innerHTML='<div class="small muted">Add people first</div>'; return; }
+  people.forEach((p,i)=>{
+    const row = document.createElement('div'); row.className='row';
+    const label = document.createElement('div'); label.style.minWidth='90px'; label.textContent=p;
+    const inp = document.createElement('input'); inp.type='number'; inp.step='0.01'; inp.placeholder='amount'; inp.id='custom-'+i;
+    row.appendChild(label); row.appendChild(inp); area.appendChild(row);
+  });
+}
+
+function renderExpenses(){
+  const area = $('expensesArea'); area.innerHTML='';
+  if(expenses.length===0){ area.innerHTML='<div class="small muted">No expenses</div>'; return; }
+  const table = document.createElement('table');
+  table.innerHTML='<thead><tr><th>Desc</th><th>Amount</th><th>Payer</th><th>Split</th><th></th></tr></thead>';
+  const tbody = document.createElement('tbody');
+  expenses.forEach((e,idx)=>{
+    const tr = document.createElement('tr');
+    tr.innerHTML=`<td>${escapeHtml(e.desc)}</td><td>${e.amount.toFixed(2)}</td><td>${people[e.payerIndex]||'—'}</td><td>${formatSplitSummary(e)}</td>`;
+    const td = document.createElement('td');
+    const rm = document.createElement('button'); rm.className='ghost'; rm.textContent='Delete'; rm.onclick=()=>{ expenses.splice(idx,1); renderAll(); };
+    td.appendChild(rm); tr.appendChild(td); tbody.appendChild(tr);
+  });
+  table.appendChild(tbody); area.appendChild(table);
+}
+
+function formatSplitSummary(e){ if(!e.shares) return 'Equal'; return e.shares.map((s,i)=>`${people[i]||i}: ${s.toFixed(2)}`).join(', '); }
+function escapeHtml(s){ return (s+'').replace(/[&"'<>]/g,c=>({'&':'&amp;','"':'&quot;','\'':'&#39;','<':'&lt;','>':'&gt;'}[c]||c)); }
+
+$('addPerson').addEventListener('click',()=>{ const name=$('personName').value.trim(); if(!name)return alert('Enter a name'); people.push(name); $('personName').value=''; renderAll(); });
+$('splitMethod').addEventListener('change', renderCustomSplitArea);
+
+$('addExpense').addEventListener('click',()=>{
+  const desc=$('desc').value.trim()||'Expense';
+  const amount=parseFloat($('amount').value);
+  const payerIndex=parseInt($('payer').value);
+  if(isNaN(amount)||amount<=0) return alert('Enter a positive amount');
+  if(isNaN(payerIndex)) return alert('Choose payer');
+  const method=$('splitMethod').value; let shares=null;
+  if(method==='equal'){ shares=Array(people.length).fill(amount/people.length); }
+  else{
+    shares=[]; let sum=0;
+    for(let i=0;i<people.length;i++){ const val=parseFloat($('custom-'+i).value)||0; shares.push(val); sum+=val; }
+    if(Math.abs(sum-amount)>0.01 && !confirm('Custom shares sum to '+sum.toFixed(2)+' but total is '+amount.toFixed(2)+'. Save anyway?')) return;
+  }
+  expenses.push({desc,amount,payerIndex,shares}); $('desc').value=''; $('amount').value=''; renderAll();
+});
+
+$('clearExpenses').addEventListener('click',()=>{ if(confirm('Clear all expenses?')){ expenses.length=0; renderAll(); } });
+
+function calculateBalances(){
+  const net=Array(people.length).fill(0);
+  expenses.forEach(e=>{ net[e.payerIndex]+=e.amount; if(e.shares){ e.shares.forEach((s,i)=> net[i]-=s);} else{ const per=e.amount/people.length; for(let i=0;i<people.length;i++) net[i]-=per; } });
+  return net;
+}
+
+function computeTransfers(net){
+  const creditors=[], debtors=[];
+  net.forEach((v,i)=>{ const amt=round2(v); if(amt>0.009) creditors.push({i,amt}); else if(amt<-0.009) debtors.push({i,amt}); });
+  creditors.sort((a,b)=>b.amt-a.amt); debtors.sort((a,b)=>a.amt-b.amt);
+  const transfers=[]; let ci=0, di=0;
+  while(ci<creditors.length && di<debtors.length){
+    const c=creditors[ci]; const d=debtors[di];
+    const pay=Math.min(c.amt, Math.abs(d.amt));
+    transfers.push({from:d.i,to:c.i,amount:round2(pay)});
+    c.amt=round2(c.amt-pay); d.amt=round2(d.amt+pay);
+    if(c.amt<=0.009) ci++; if(Math.abs(d.amt)<=0.009) di++;
+  }
+  return transfers;
+}
+
+function round2(x){ return Math.round(x*100)/100; }
+
+function renderSummary(){
+  const area=$('summaryArea'); area.innerHTML='';
+  if(people.length===0){ area.innerHTML='<p class="small">Add people to start.</p>'; return; }
+  const net=calculateBalances();
+  const totalExp=expenses.reduce((sum,e)=>sum+e.amount,0);
+
+  const tbl=document.createElement('table');
+  tbl.innerHTML='<thead><tr><th>Person</th><th>Total Paid</th><th>Net</th></tr></thead>';
+  const tbody=document.createElement('tbody');
+  people.forEach((p,i)=>{ const paid=expenses.filter(e=>e.payerIndex===i).reduce((s,e)=>s+e.amount,0);
+    const cls=net[i]>=0?'balance-positive':'balance-negative';
+    const tr=document.createElement('tr'); tr.innerHTML=`<td>${escapeHtml(p)}</td><td>₹ ${paid.toFixed(2)}</td><td class="${cls}">${net[i]>=0?'+':''}${net[i].toFixed(2)}</td>`;
+    tbody.appendChild(tr);
+  });
+  tbl.appendChild(tbody); area.appendChild(tbl);
+
+  const totalDiv=document.createElement('div'); totalDiv.className='small'; totalDiv.style.marginTop='6px'; totalDiv.textContent='Total Expenses: ₹ '+totalExp.toFixed(2);
+  area.appendChild(totalDiv);
+
+  const transfers=computeTransfers(net);
+  const transferDiv=document.createElement('div'); transferDiv.style.marginTop='10px';
+  if(transfers.length===0){ transferDiv.innerHTML='<div class="small muted">All settled — no transfers needed.</div>'; }
+  else{
+    const h=document.createElement('div'); h.className='small'; h.style.marginBottom='6px'; h.textContent='Suggested transfers:'; transferDiv.appendChild(h);
+    const ul=document.createElement('ul'); ul.className='small';
+    transfers.forEach(t=>{
+      const li=document.createElement('li');
+      li.textContent=`${people[t.from]} → ${people[t.to]} ₹ ${t.amount.toFixed(2)}`;
+      ul.appendChild(li);
+    });
+    transferDiv.appendChild(ul);
+  }
+  area.appendChild(transferDiv);
+}
+
+$('calculate').addEventListener('click',()=>{ if(people.length===0) return alert('Add people first'); renderSummary(); });
+
+$('exportCSV').addEventListener('click',()=>{
+  const net=calculateBalances(); const transfers=computeTransfers(net);
+  let csv='from,to,amount\n';
+  transfers.forEach(t=> csv+=`${escapeCsv(people[t.from])},${escapeCsv(people[t.to])},${t.amount.toFixed(2)}\n`);
+  const blob=new Blob([csv],{type:'text/csv'}); const url=URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download='settlements.csv'; a.click(); URL.revokeObjectURL(url);
+});
+
+function escapeCsv(v){ return '"'+(v+'').replace(/"/g,'""')+'"'; }
+
+function renderAll(){ renderPeople(); renderExpenses(); renderSummary(); }
+
+(function initDemo(){ people.push('Vajubhai','Pratap','Vinod','Mahavir'); renderAll(); })();
+</script>
+</body>
+</html>
